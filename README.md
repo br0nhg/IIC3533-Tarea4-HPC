@@ -20,9 +20,13 @@ Plazo de entrega: **jueves 3 de diciembre de 2026, 23:59**.
 │   └── tarea04_completo.ipynb    Notebook completo, ejecutado en Colab (se entrega en Canvas)
 ├── scripts/
 │   ├── benchmark_cpu.py          Tiempos de NumPy y JAX en un computador propio (pregunta d)
-│   └── analisis.py               Comparación CPU vs GPU e iteraciones de JAX (preguntas d y e)
+│   ├── analisis.py               Comparación CPU vs GPU e iteraciones de JAX (preguntas d y e)
+│   ├── figuras_informe.py        Figuras del informe, con tamaño y fuente para el ancho de página
+│   └── experimento_vmap.py       StableHLO de vmap(while_loop) y experimento de un pixel lento (pregunta e)
 ├── informe/
-│   └── NOTAS_INFORME.md          Números clave y puntos de análisis para redactar el informe
+│   ├── informe.tex               Informe en LaTeX (preguntas a-e); compilado en informe.pdf
+│   ├── figuras/                  Figuras del informe (generadas por figuras_informe.py)
+│   └── NOTAS_INFORME.md          Números clave y puntos de análisis previos al informe
 └── resultados/
     ├── figuras/                  Figuras .pdf (para LaTeX) y .png
     ├── tablas/                   Tablas .tex (booktabs)
@@ -31,7 +35,7 @@ Plazo de entrega: **jueves 3 de diciembre de 2026, 23:59**.
 
 ## Entrega en Canvas
 
-- El PDF del informe, que redacta el equipo a partir de `informe/NOTAS_INFORME.md` y `resultados/`.
+- `informe/informe.pdf`. Antes de entregarlo hay que completar los nombres de los integrantes y revisar la declaración de uso de IA (`% TODO` en `informe.tex`).
 - `entrega/tarea04_completo.ipynb`.
 
 ## Cómo reproducir
@@ -54,6 +58,17 @@ python3 -m venv .venv
 ```
 
 Opciones de `benchmark_cpu.py`: `--Ws 1024 2048`, `--reps 1` y `--regiones clasica`.
+
+Los datos de `resultados/datos/tiempos_cpu.csv` se midieron en un Apple M5. Si se ejecuta `benchmark_cpu.py` en otro computador, se sobrescriben. `analisis.py --sin-recalcular` reutiliza `iteraciones_jax.csv` en vez de recalcularlo, porque el máximo global de iteraciones cambia levemente entre plataformas.
+
+### Informe
+
+```bash
+.venv/bin/pip install "jax==0.11.1"              # misma versión de JAX que en Colab
+.venv/bin/python scripts/figuras_informe.py      # -> informe/figuras/
+.venv/bin/python scripts/experimento_vmap.py     # -> resultados/datos/experimento_vmap.csv
+cd informe && latexmk -pdf informe.tex
+```
 
 ## Verificación
 

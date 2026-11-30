@@ -1,0 +1,613 @@
+% Informe Tarea 4 · IIC3533 Computación de Alto Rendimiento · 2026-2
+% Compilar desde esta carpeta:  latexmk -pdf informe.tex
+% Las figuras de informe/figuras/ se generan con scripts/figuras_informe.py.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[spanish,es-tabla,es-nodecimaldot,es-noshorthands,es-nolists]{babel}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{icomma}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{threeparttable}
+\usepackage{makecell}
+\usepackage{needspace}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=azul,urlcolor=azul,citecolor=azul]{hyperref}
+
+\graphicspath{{figuras/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.12}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\theadfont}{\footnotesize}
+\renewcommand{\cellalign}{cc}
+
+\definecolor{azul}{HTML}{1B64BE}
+\definecolor{gris}{HTML}{666666}
+\definecolor{fondo}{HTML}{F7F7F7}
+\definecolor{verde}{HTML}{0A7A2E}
+
+\lstdefinestyle{codigo}{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{azul}\bfseries,
+  commentstyle=\color{gris}\itshape,
+  stringstyle=\color{verde},
+  backgroundcolor=\color{fondo},
+  frame=lines, framerule=0.4pt, rulecolor=\color{gris!40},
+  numbers=left, numberstyle=\tiny\color{gris}, numbersep=6pt,
+  xleftmargin=1.8em, framexleftmargin=1.6em,
+  columns=fullflexible, keepspaces=true, breaklines=true,
+  showstringspaces=false, aboveskip=6pt, belowskip=4pt,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+           {ñ}{{\~n}}1 {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1
+           {Ú}{{\'U}}1 {·}{{$\cdot$}}1 {¿}{{?`}}1 {¡}{{!`}}1
+}
+\lstset{style=codigo}
+\renewcommand{\lstlistingname}{Código}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\en}[1]{\textit{#1}}
+\newcommand{\x}{\ensuremath{\times}}
+
+\title{\vspace{-1.6cm}\textbf{Tarea 4: Fractal de Newton en GPU}\\[2pt]
+  \large IIC3533 Computación de Alto Rendimiento · 2026-2}
+% TODO: completar con los nombres de los tres integrantes
+\author{Integrante 1 \and Integrante 2 \and Integrante 3}
+\date{Diciembre de 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+% =====================================================================
+\section{Introducción}
+% =====================================================================
+
+El método de Newton para $f(z)=z^3-1$ itera
+\begin{equation}
+  z_{n+1} = N(z_n) = z_n - \frac{z_n^3-1}{3z_n^2} = \tfrac{2}{3}\,z_n + \frac{1}{3z_n^2},
+  \label{eq:newton}
+\end{equation}
+partiendo de $z_0 = x+iy$ en cada pixel, hasta que $|z_{n+1}-z_n|<\varepsilon=10^{-6}$ o hasta $\code{max\_iter}=100$ iteraciones, en precisión simple. Cada pixel produce la raíz a la que converge (\code{root\_idx}) y el número de iteraciones (\code{count}).
+
+Implementamos tres versiones para GPU: (a) CuPy vectorizado, con la misma lógica de máscaras que la referencia NumPy; (b) un \code{cupy.RawKernel} con un \en{thread} por pixel; y (c) JAX, con \code{lax.while\_loop} por pixel, vectorizado con \code{vmap} y compilado con \code{jit}. Las medimos en una Tesla T4 de Google Colab y las comparamos con NumPy y JAX en la CPU de un computador propio (Apple M5). El código completo y sus salidas están en el \en{notebook} entregado (\code{tarea04\_completo.ipynb}).
+
+En resumen: el RawKernel es la versión más rápida por lejos (220--310\x{} más rápido que CuPy vectorizado y 22--39\x{} más rápido que JAX en GPU). CuPy vectorizado apenas supera a NumPy en CPU (1,2--2,0\x). JAX en GPU queda en un punto intermedio, porque \code{vmap} sobre un \code{while\_loop} hace que todos los pixeles iteren hasta que converge el más lento de toda la \en{grid}.
+
+% =====================================================================
+\section{Recursos y metodología}
+% =====================================================================
+
+\subsection{Recursos utilizados}
+
+La Tabla~\ref{tab:recursos} resume ambos entornos. Los datos de Colab se obtuvieron en el propio \en{notebook} (CuPy, \code{psutil}, \code{/proc/cpuinfo}, \code{nvidia-smi} y \code{lscpu}), y los del computador propio con el \en{script} \code{benchmark\_cpu.py}. Las cifras marcadas como nominales vienen de las fichas técnicas de los fabricantes~\cite{t4,m5}.
+
+\begin{table}[htbp]
+\centering
+\caption{Recursos utilizados en las mediciones.}
+\label{tab:recursos}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{threeparttable}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \textbf{Google Colab (GPU)} & \textbf{Computador propio (CPU)} \\
+\midrule
+CPU & Intel Xeon @ 2,00\,GHz (KVM) & Apple M5 \\
+Núcleos & 1 físico, 2 lógicos & 10 (4 rendimiento + 6 eficiencia) \\
+RAM & 12,67\,GB & 16\,GB (153\,GB/s nominal) \\
+GPU & NVIDIA Tesla T4 (Turing) & --- \\
+\quad SMs / núcleos CUDA & 40 / 2560\tnote{a} & \\
+\quad Memoria & 16\,GB GDDR6\tnote{b}, 320\,GB/s\tnote{a} & \\
+\quad \en{Compute capability} & 7.5 (reloj máx.\ 1590\,MHz) & \\
+\quad \en{Warp} / \en{threads} por bloque & 32 / 1024 máx. & \\
+\quad FP32 / TDP & 8,1\,TFLOPS / 70\,W\tnote{a} & \\
+Sistema & Linux 6.6, driver 580.82.07, CUDA 13.0 & macOS 26.6.2 \\
+Software & Python 3.13.16, NumPy 2.4.6, & Python 3.12.13, NumPy 2.5.5, \\
+         & CuPy 14.0.1, JAX 0.11.1 & JAX 0.12.1 (CPU) \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}\footnotesize
+\item[a] Valores nominales de la ficha técnica de NVIDIA~\cite{t4}; el ancho de banda figura como ``320+ GB/s''.
+\item[b] CuPy reporta 14,56\,GB utilizables.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+La CPU de Colab es débil (un núcleo físico): NumPy tarda ahí 0,46--0,66\,s con $W=1024$, unas 4,2--4,5 veces lo que tarda en el M5. Por eso comparamos la GPU con el M5. Las comparaciones con la CPU de Colab resultarían unas 4 veces más favorables a la GPU.
+
+El experimento de control de la Sección~\ref{sec:jax} y la regeneración de las figuras con $W=1024$ se hicieron en un tercer computador (Intel Core i7-14650HX, Linux en WSL2, Python 3.14.7, NumPy 2.5.5, JAX 0.11.1 en CPU). No se usó para ninguna medición de la Sección~\ref{sec:tiempos}.
+
+\subsection{Parámetros, medición y verificación}
+
+\begin{itemize}
+  \item \textbf{Parámetros:} $\code{max\_iter}=100$, $\varepsilon=10^{-6}$ y precisión simple (\code{complex64}/\code{float32}) en todas las versiones. Las regiones y la construcción de la \en{grid} son las del \en{template}.
+  \item \textbf{Tiempos:} CuPy vectorizado y RawKernel se miden con eventos CUDA, JAX con \code{block\_until\_ready} y NumPy con \code{perf\_counter}. Cada medición descarta una primera llamada de calentamiento (en JAX, esa llamada incluye la compilación), y se repite 3 veces. Reportamos la \textbf{mediana}, y el mínimo y el máximo como barras de error.
+  \item \textbf{Qué incluye cada tiempo:} la entrada ya está en la memoria de la GPU, así que no se miden transferencias CPU$\leftrightarrow$GPU. En el RawKernel sí se incluye lo que hace \code{newton\_rawkernel} (código del \en{template}): separar $z_0$ en dos arreglos contiguos \code{x}/\code{y}, reservar las salidas y lanzar el \en{kernel}.
+  \item \textbf{Verificación:} \code{mismatch\_fraction} compara \code{root\_idx} (y también \code{count}) con una referencia. Con $W=1024$ la referencia es NumPy. Con $W>1024$ es CuPy vectorizado, que replica la lógica de NumPy, porque NumPy en la CPU de Colab tardaría del orden de un minuto por llamada.
+\end{itemize}
+
+% =====================================================================
+\section{Implementaciones (preguntas a, b y c)}
+% =====================================================================
+
+\subsection{(a) CuPy vectorizado}
+
+La versión vectorizada (Código~\ref{lst:cupy}) es la referencia NumPy con arreglos de CuPy. Mantiene el estado de toda la \en{grid} (\code{z}, \code{count}, \code{active}) y, en cada iteración del \en{loop} de Python, aplica el paso de Newton solo a los pixeles activos mediante indexación booleana. Hay dos diferencias menores con la referencia. Primero, \code{z[active]} se extrae una sola vez por iteración. Segundo, $z^3$ se calcula como $z^2\cdot z$: NumPy evalúa las potencias enteras complejas con multiplicaciones, mientras que el operador \code{**} complejo de CuPy usa \code{exp}/\code{log} y se aleja más de la referencia. La identificación de la raíz también se hace en la GPU.
+
+\begin{lstlisting}[language=Python,caption={Versión CuPy vectorizada.},label=lst:cupy]
+def newton_cupy(z0):
+    z = cp.asarray(z0).copy()
+    count = cp.zeros(z.shape, dtype=cp.int32)
+    active = cp.ones(z.shape, dtype=cp.bool_)
+    for _ in range(MAX_ITER):
+        za = z[active]
+        za2 = za * za
+        z_new = za - (za2 * za - 1) / (3 * za2)
+        converged = cp.abs(z_new - za) < TOL
+        z[active] = z_new
+        count[active] += 1
+        active[active] = ~converged
+        if not active.any():          # sincroniza GPU -> CPU en cada iteración
+            break
+    root_idx = cp.full(z.shape, -1, dtype=cp.int32)
+    for i in range(len(ROOTS)):
+        root_idx[cp.abs(z - ROOTS_CP[i]) < 1e-3] = i
+    return root_idx, count
+\end{lstlisting}
+
+\subsection{(b) CuPy RawKernel}
+
+En el \en{kernel} de \code{cupy.RawKernel}~\cite{cupy} (Código~\ref{lst:kernel}) cada \en{thread} calcula un pixel y guarda $z$ como dos \code{float}. En cada iteración calcula $z^2$ y $z^3$ por componentes y el paso $(z^3-1)/(3z^2)$ como una división compleja: multiplica por el conjugado de $3z^2$ y divide por su módulo al cuadrado. Mide $|z_{n+1}-z_n|$ con \code{hypotf}, igual que \code{np.abs}, y sale del \en{loop} con \code{break} \textbf{en cuanto su pixel converge}. Al terminar, el mismo \en{thread} determina la raíz: la que está a menos de $10^{-3}$, o $-1$ si no hay ninguna. Si un cálculo produce NaN, la comparación \code{dif < tol} es falsa y el pixel sigue iterando, igual que en NumPy. El lanzamiento es el del \en{template}: bloques 1D de 256 \en{threads} sobre la \en{grid} aplanada por filas, con $\lceil W^2/256\rceil$ bloques.
+
+\begin{lstlisting}[language=C,caption={Kernel CUDA de la versión RawKernel.},label=lst:kernel]
+extern "C" __global__
+void newton(const float* x, const float* y, int* root_idx, int* count,
+            int n, int max_iter, float tol)
+{
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= n) return;
+    float zr = x[i], zi = y[i];
+    int k = 0;
+    while (k < max_iter) {
+        float z2r = zr * zr - zi * zi,  z2i = 2.0f * zr * zi;       // z^2
+        float z3r = z2r * zr - z2i * zi, z3i = z2r * zi + z2i * zr; // z^3
+        float nr = z3r - 1.0f, ni = z3i;                            // z^3 - 1
+        float dr = 3.0f * z2r, di = 3.0f * z2i;                     // 3 z^2
+        float den = dr * dr + di * di;
+        float pr = (nr * dr + ni * di) / den;                       // paso de Newton
+        float pi = (ni * dr - nr * di) / den;
+        float znr = zr - pr, zni = zi - pi;
+        float dif = hypotf(znr - zr, zni - zi);                     // |z_{n+1} - z_n|
+        zr = znr; zi = zni;
+        k++;
+        if (dif < tol) break;          // el thread sale en cuanto su pixel converge
+    }
+    const float rr[3] = {1.0f, -0.5f, -0.5f};
+    const float ri[3] = {0.0f, 0.86602540378f, -0.86602540378f};
+    int idx = -1;
+    for (int r = 0; r < 3; r++)
+        if (hypotf(zr - rr[r], zi - ri[r]) < 1e-3f) idx = r;
+    root_idx[i] = idx;
+    count[i] = k;
+}
+\end{lstlisting}
+
+\subsection{(c) JAX}
+
+La función \code{pixel} (Código~\ref{lst:jax}) itera un solo pixel con \code{lax.while\_loop}. El estado del \en{loop} es $(z, k, \text{activo})$. La condición es \code{activo \& (k < MAX\_ITER)}, y el cuerpo aplica un paso de Newton y recalcula \code{activo}. Usamos \code{\textasciitilde(d < TOL)} en vez de \code{d >= TOL} para que un NaN siga iterando, como en la referencia. La raíz se identifica con \code{argmax} sobre la comparación con las tres raíces. \code{newton\_jax} vectoriza \code{pixel} sobre la \en{grid} 2D con dos \code{vmap} anidados (filas y columnas) y se compila con \code{jit}.
+
+\begin{lstlisting}[language=Python,caption={Versión JAX.},label=lst:jax]
+def pixel(z0):
+    def cond(estado):
+        z, k, activo = estado
+        return activo & (k < MAX_ITER)
+
+    def body(estado):
+        z, k, activo = estado
+        z2 = z * z
+        z_new = z - (z2 * z - 1) / (3 * z2)
+        activo = ~(jnp.abs(z_new - z) < TOL)   # un NaN sigue iterando
+        return z_new, k + 1, activo
+
+    z, k, _ = jax.lax.while_loop(cond, body, (z0, jnp.int32(0), jnp.bool_(True)))
+    cerca = jnp.abs(z - ROOTS_JAX) < 1e-3
+    root_idx = jnp.where(jnp.any(cerca), jnp.argmax(cerca), -1).astype(jnp.int32)
+    return root_idx, k
+
+@jax.jit
+def newton_jax(z0):
+    return jax.vmap(jax.vmap(pixel))(z0)    # columnas (interno) y filas (externo)
+\end{lstlisting}
+
+\subsection{Verificación}
+
+La Tabla~\ref{tab:verificacion} muestra la fracción de pixeles que difieren de la referencia. En todas las versiones, \code{root\_idx} difiere en $2$ a $8\cdot10^{-5}$ de los pixeles, es decir, en unos pocos pixeles por cada cien mil, y \code{count} en $\sim10^{-3}$. Las tres versiones son correctas. Estas diferencias se explican por cómo se redondea en precisión simple:
+
+\begin{itemize}
+  \item Sobre la frontera fractal, pixeles vecinos van a raíces distintas. Ahí, cualquier diferencia de redondeo en \code{float32} puede cambiar la cuenca a la que llega el pixel: otro orden de operaciones, el uso de FMA por el compilador o otro algoritmo de división compleja.
+  \item Las diferencias en \code{count} son casi siempre de una iteración, en pixeles cuyo último $|z_{n+1}-z_n|$ queda muy cerca de $\varepsilon$.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Fracción de pixeles que difieren de la referencia (\code{mismatch\_fraction}). Con $W=1024$ la referencia es NumPy (en el M5, para JAX en CPU). Con $W>1024$ es CuPy vectorizado para las versiones GPU y NumPy para JAX en CPU.}
+\label{tab:verificacion}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{\code{root\_idx}, $W=1024$ [$10^{-5}$]} & \multicolumn{3}{c}{\code{count}, $W=1024$ [$10^{-3}$]} & \thead{\code{root\_idx}, $W>1024$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(l){8-8}
+Versión & Clásica & F.\ central & F.\ lateral & Clásica & F.\ central & F.\ lateral & [$10^{-5}$] \\
+\midrule
+CuPy vectorizado (T4) & 3,4 & 4,4 & 8,1 & 1,13 & 1,28 & 1,27 & (referencia) \\
+CuPy RawKernel (T4)   & 3,2 & 4,6 & 6,9 & 1,15 & 1,36 & 1,24 & 2,9--6,7 \\
+JAX (T4)              & 1,9 & 4,2 & 5,3 & 0,27 & 0,55 & 0,49 & 3,0--6,9 \\
+JAX (CPU M5)          & 2,7 & 4,6 & 5,2 & 1,19 & 1,28 & 1,13 & 2,4--5,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Una limitación del RawKernel.} La frontera central con $W=8192$ tiene 4 pixeles (de $6{,}7\cdot10^{7}$) que quedan con $\code{root\_idx}=-1$ y $\code{count}=100$. Lo mismo pasa con 1 pixel de la frontera lateral con $W=4096$ y con otro con $W=8192$ (columna \code{frac\_no\_converge} de los datos). Los 4 pixeles de la frontera central son los más cercanos al origen, $z_0=\pm3{,}66\cdot10^{-5}\pm3{,}66\cdot10^{-5}\,i$. Por \eqref{eq:newton}, el primer paso los lleva a $|z_1|\approx 1/(3|z_0|^2)\approx1{,}2\cdot10^{8}$. En el paso siguiente, productos como \code{nr*dr} $\sim|z|^5\approx10^{40}$ superan el máximo de \code{float32} ($3{,}4\cdot10^{38}$), y la división ``ingenua'' del \en{kernel} produce \code{inf}$-$\code{inf} $=$ NaN. NumPy y JAX usan una división compleja escalada que evita ese desborde. Los de la frontera lateral deben estar cerca de alguna preimagen de $0$, es decir, de puntos cuya órbita pasa por el origen (Sección~\ref{sec:rk}), aunque no lo verificamos. Una corrección simple sería calcular el paso como $\tfrac{2}{3}z+\tfrac{1}{3}w^2$, con $w=1/z=\bar z/|z|^2$. No la aplicamos para no invalidar las mediciones ya hechas: afecta a menos de un pixel por cada diez millones y no cambia ningún análisis.
+
+% =====================================================================
+\section{Imágenes y tiempos (pregunta d)}
+\label{sec:tiempos}
+% =====================================================================
+
+\subsection{Imágenes con \texorpdfstring{$W=1024$}{W = 1024}}
+
+La Figura~\ref{fig:fractales} muestra las tres regiones con la coloración del \en{template}. El rojo, el verde y el azul corresponden a las raíces $1$, $e^{2\pi i/3}$ y $e^{4\pi i/3}$, y el color se oscurece al aumentar \code{count}. La región clásica muestra las tres cuencas grandes, separadas por la frontera fractal. En la frontera central, seis brazos de frontera llegan al origen. La frontera lateral contiene un punto, cerca de $0{,}40+0{,}69i$, donde también se cruzan seis brazos.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fractales_W1024}
+  \caption{Fractal de Newton de $z^3-1$ en las tres regiones con $W=1024$. Cada color es la cuenca de una raíz, y los tonos más oscuros indican más iteraciones. Para ajustar el tamaño de fuente al informe, esta figura y las Figuras~\ref{fig:histograma} y~\ref{fig:divergencia} se regeneraron con la referencia NumPy (\code{scripts/figuras\_informe.py}). En el \en{notebook} se calcularon con el RawKernel, y ambas versiones difieren en menos del 0,01\,\% de los pixeles (Tabla~\ref{tab:verificacion}).}
+  \label{fig:fractales}
+\end{figure}
+
+\subsection{Tiempos medidos}
+
+La Tabla~\ref{tab:tiempos} y la Figura~\ref{fig:tiempos} presentan los tiempos de las cinco combinaciones de versión y dispositivo. La fila inferior de la figura divide el tiempo por el número de pixeles $W^2$. Una curva horizontal ahí indica un tiempo proporcional a $W^2$. La Tabla~\ref{tab:speedups} resume los \en{speedups}.
+
+\begin{table}[htbp]
+\centering
+\caption{Tiempo de ejecución en milisegundos (mediana de 3 repeticiones). La primera columna numérica es NumPy en la CPU de Colab, medido una vez y solo con $W=1024$, como referencia.}
+\label{tab:tiempos}
+\footnotesize
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+ & & \multicolumn{1}{c}{CPU Colab} & \multicolumn{2}{c}{CPU propio (M5)} & \multicolumn{3}{c}{GPU (Tesla T4)} \\
+\cmidrule(lr){3-3}\cmidrule(lr){4-5}\cmidrule(l){6-8}
+Región & $W$ & NumPy & NumPy & JAX & CuPy vect. & RawKernel & JAX \\
+\midrule
+\multirow{4}{*}{Clásica} & 1024 & 459 & 110 & 157 & 88,9 & 0,289 & 8,78 \\
+ & 2048 & -- & 450 & 660 & 303 & 1,05 & 33,8 \\
+ & 4096 & -- & 1948 & 1342 & 1110 & 3,97 & 133 \\
+ & 8192 & -- & 9140 & 6693 & 5825 & 21,8 & 587 \\
+\midrule
+\multirow{4}{*}{F.\ central} & 1024 & 657 & 147 & 176 & 94,8 & 0,356 & 9,43 \\
+ & 2048 & -- & 612 & 720 & 319 & 1,30 & 36,3 \\
+ & 4096 & -- & 2408 & 1639 & 1349 & 5,14 & 143 \\
+ & 8192 & -- & 11\,536 & 8198 & 6254 & 28,3 & 636 \\
+\midrule
+\multirow{4}{*}{F.\ lateral} & 1024 & 532 & 128 & 158 & 93,6 & 0,311 & 9,14 \\
+ & 2048 & -- & 566 & 768 & 280 & 1,14 & 40,3 \\
+ & 4096 & -- & 2089 & 1542 & 1217 & 4,28 & 165 \\
+ & 8192 & -- & 8814 & 7482 & 6192 & 24,3 & 671 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{tiempos}
+  \caption{Arriba: tiempo de ejecución (mediana; las barras van del mínimo al máximo de las 3 repeticiones). Abajo: tiempo por pixel, $t/W^2$. Las líneas continuas son versiones en la GPU T4 y las segmentadas, versiones en la CPU del M5. Ambos ejes son logarítmicos.}
+  \label{fig:tiempos}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{\en{Speedups} (razón de tiempos medianos). A la izquierda, comparaciones entre versiones en GPU. A la derecha, GPU (T4) contra CPU (M5) y JAX contra NumPy en el M5.}
+\label{tab:speedups}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llrrr@{\hspace{12pt}}rrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{Entre versiones GPU} & \multicolumn{5}{c}{GPU vs CPU y CPU vs CPU} \\
+\cmidrule(lr){3-5}\cmidrule(l){6-10}
+Región & $W$ & \thead{RK vs\\CuPy} & \thead{JAX vs\\CuPy} & \thead{RK vs\\JAX} & \thead{RK vs\\NumPy} & \thead{RK vs\\JAX M5} & \thead{JAX T4 vs\\JAX M5} & \thead{CuPy vs\\NumPy} & \thead{JAX M5 vs\\NumPy} \\
+\midrule
+\multirow{4}{*}{Clásica} & 1024 & 308 & 10,1 & 30,4 & 381 & 543 & 17,8 & 1,2 & 0,7 \\
+ & 2048 & 289 & 9,0 & 32,2 & 429 & 629 & 19,5 & 1,5 & 0,7 \\
+ & 4096 & 280 & 8,3 & 33,6 & 491 & 338 & 10,1 & 1,8 & 1,5 \\
+ & 8192 & 268 & 9,9 & 27,0 & 420 & 308 & 11,4 & 1,6 & 1,4 \\
+\midrule
+\multirow{4}{*}{F.\ central} & 1024 & 266 & 10,1 & 26,5 & 412 & 495 & 18,7 & 1,5 & 0,8 \\
+ & 2048 & 246 & 8,8 & 28,0 & 471 & 555 & 19,8 & 1,9 & 0,8 \\
+ & 4096 & 263 & 9,4 & 27,9 & 469 & 319 & 11,4 & 1,8 & 1,5 \\
+ & 8192 & 221 & 9,8 & 22,5 & 408 & 290 & 12,9 & 1,8 & 1,4 \\
+\midrule
+\multirow{4}{*}{F.\ lateral} & 1024 & 301 & 10,2 & 29,4 & 412 & 508 & 17,3 & 1,4 & 0,8 \\
+ & 2048 & 247 & 7,0 & 35,5 & 498 & 676 & 19,0 & 2,0 & 0,7 \\
+ & 4096 & 284 & 7,4 & 38,5 & 488 & 360 & 9,3 & 1,7 & 1,4 \\
+ & 8192 & 255 & 9,2 & 27,6 & 363 & 308 & 11,2 & 1,4 & 1,2 \\
+\bottomrule
+\end{tabular}
+
+\smallskip\footnotesize RK: CuPy RawKernel; CuPy: CuPy vectorizado; NumPy y JAX M5: versiones en la CPU del computador propio.
+\end{table}
+
+\subsection{Comparación entre versiones en GPU}
+
+El orden es el mismo en todas las regiones y tamaños: RawKernel $\ll$ JAX $\ll$ CuPy vectorizado. El RawKernel procesa 2400--4200 millones de pixeles por segundo, JAX 100--126 millones y CuPy vectorizado 11--15 millones. Esta diferencia se explica por cómo cada versión usa la GPU.
+
+\begin{itemize}
+\item \textbf{CuPy vectorizado} (el más lento, 7--10\x{} más lento que JAX y 220--310\x{} más lento que el RawKernel). Cada iteración del \en{loop} de Python lanza del orden de veinte \en{kernels} pequeños, sin fusionar:
+  \begin{itemize}
+    \item las operaciones aritméticas, una por cada operador;
+    \item el \code{abs} y la comparación;
+    \item las indexaciones booleanas \code{z[active]}, \code{z[active] = \dots}, \code{count[active] += 1} y \code{active[active] = \dots}.
+  \end{itemize}
+  Cada indexación booleana requiere una suma prefija (\en{scan}) sobre los $W^2$ elementos de la máscara para compactar o dispersar. Además, conocer el tamaño del resultado, y también \code{active.any()}, obliga a sincronizar la GPU con la CPU. Así, aunque la aritmética se hace solo sobre los pixeles activos, cada iteración recorre arreglos de tamaño $W^2$ varias veces. El \en{loop} corre hasta que converge el último pixel (\code{active.any()}), es decir, unas 53--73 iteraciones según la referencia NumPy. Eso da unos 1,7\,ms por iteración con $W=1024$, donde dominan el lanzamiento de \en{kernels} y las sincronizaciones, y unos 86--94\,ms con $W=8192$, donde domina el tráfico de memoria. Normalizado, son 1,3--1,6\,ns por pixel e iteración.
+\item \textbf{JAX} hace aproximadamente el mismo número de vueltas que CuPy vectorizado: como se explica en la Sección~\ref{sec:jax}, también itera hasta que converge el último pixel de la \en{grid}, y además lo hace con \emph{todos} los pixeles. Aun así es 7--10\x{} más rápido, porque XLA compila el cuerpo del \code{while} en pocos \en{kernels} fusionados, sin compactar, sin arreglos temporales y sin \en{scans}. Cuesta 0,12--0,16\,ns por pixel y vuelta (Tabla~\ref{tab:jax}), unas diez veces menos que CuPy vectorizado.
+\item \textbf{RawKernel} lee $z_0$ una vez, mantiene el estado en registros durante todo el \en{loop} y escribe dos enteros al final. Cada \en{thread} hace solo las iteraciones de su pixel. El único desperdicio es la divergencia dentro del \en{warp}, que analizamos en la Sección~\ref{sec:rk}. Por eso es 22--39\x{} más rápido que JAX: ejecuta unas 5--6 veces menos iteraciones, y cada una cuesta unas 5 veces menos (Sección~\ref{sec:jax}).
+\end{itemize}
+
+\subsection{Comportamiento al aumentar \texorpdfstring{$W$}{W}}
+
+La iteración media por pixel no depende de $W$: en la región clásica es 7,84 para todos los tamaños (Tabla~\ref{tab:divergencia}). Por lo tanto, el trabajo total crece como $W^2$, y al pasar de $W=1024$ a $8192$ (64 veces más pixeles) todos los tiempos crecen aproximadamente 64 veces (Tabla~\ref{tab:escalamiento}). En la Figura~\ref{fig:tiempos} (abajo), el tiempo por pixel de las versiones GPU es casi constante. Las desviaciones tienen explicaciones puntuales:
+
+\begin{table}[htbp]
+\centering
+\caption{Factor de crecimiento del tiempo de $W=1024$ a $W=8192$ (64 veces más pixeles), para las tres regiones.}
+\label{tab:escalamiento}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & CuPy vect.\ (T4) & RawKernel (T4) & JAX (T4) & NumPy (M5) & JAX (M5) \\
+\midrule
+Con la mediana & 65,5--66,2 & 75,4--79,4 & 66,8--73,4 & 68,8--83,1 & 42,7--47,4 \\
+Con el mínimo  & 66,1--67,5 & 53,6--63,6 & 67,1--73,5 & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+\item \textbf{RawKernel con $W=8192$.} Las 3 repeticiones varían bastante, por ejemplo de 15,4 a 23,0\,ms en la región clásica (barras de la Figura~\ref{fig:tiempos}). Si se usa el mínimo en vez de la mediana, el costo por pixel con $W=8192$ coincide con el de los tamaños menores y el factor baja a 54--64. No investigamos la causa de esta variabilidad; podría ser el reloj de la T4 o la reserva de los arreglos de 256\,MB.
+\item \textbf{RawKernel con $W$ pequeño.} Con $W=1024$ hay 4096 bloques: muchos más que los que caben a la vez en los 40 SMs, así que la GPU está ocupada. El costo por pixel es un poco mayor que con 2048--4096 por los costos fijos: tres lanzamientos y reservas de memoria en un tiempo total de solo 0,3\,ms.
+\item \textbf{JAX en CPU} escala ``mejor que lineal''. Entre $W=2048$ y $4096$ el tiempo crece solo 2,0--2,3 veces, en vez de 4, y el costo por pixel cae de 157--183 a 80--98\,ns. No lo investigamos. Nuestra hipótesis es que XLA en CPU reparte el trabajo entre varios núcleos solo cuando los arreglos superan cierto tamaño, pero no la verificamos.
+\end{itemize}
+
+\subsection{CPU contra GPU}
+
+\begin{itemize}
+\item \textbf{RawKernel contra CPU:} es 360--500\x{} más rápido que NumPy y 290--680\x{} más rápido que JAX en el M5. Contra NumPy en la CPU de Colab, el factor sería de unas 1600--1850 veces con $W=1024$.
+\item \textbf{JAX en GPU contra JAX en CPU} (el mismo código): la GPU es 9--20\x{} más rápida. La ventaja es mayor con $W\le2048$ (17--20\x) que con $W\ge4096$ (9--13\x), por la mejora de JAX en CPU con arreglos grandes descrita arriba.
+\item \textbf{CuPy vectorizado contra NumPy en el M5:} apenas 1,2--2,0\x. Llevar a la GPU la lógica de máscaras casi no sirve. Ambas versiones están limitadas por recorrer arreglos completos en memoria y crear temporales, no por aritmética. El ancho de banda nominal de la T4 es solo unas 2 veces el del M5 (320 contra 153\,GB/s~\cite{t4,m5}), y en la GPU se suman los lanzamientos de \en{kernels} y las sincronizaciones por iteración.
+\item \textbf{JAX contra NumPy en el M5:} con $W\le2048$, JAX es más lento (0,7--0,8\x{} el rendimiento de NumPy); con $W\ge4096$ es 1,2--1,5\x{} más rápido. JAX itera \emph{todos} los pixeles hasta el máximo global (5--9 veces más aritmética que la necesaria), pero en un \en{loop} compilado y fusionado. NumPy restringe la aritmética a los pixeles activos, pero en cada iteración crea arreglos temporales y recorre máscaras completas.
+\end{itemize}
+
+% =====================================================================
+\section{Divergencia (pregunta e)}
+% =====================================================================
+
+\subsection{RawKernel: ¿en qué región esperamos más divergencia?}
+\label{sec:rk}
+
+\paragraph{Qué pixeles comparten un \en{warp}.} \code{newton\_rawkernel} lanza bloques 1D de 256 \en{threads} sobre la \en{grid} aplanada por filas. Como $W$ es múltiplo de 32, cada \en{warp} procesa 32 pixeles consecutivos de una misma fila. Esos pixeles cubren un tramo del eje real de largo $32\,(x_{\max}-x_{\min})/(W-1)$: con $W=1024$ son $0{,}125$ en la región clásica y $0{,}019$ en las otras dos, cuyo lado es casi 7 veces menor. Un \en{warp} itera hasta que termina su pixel más lento. Para cuantificarlo usamos los \code{count} del RawKernel y medimos:
+\begin{itemize}
+  \item $\bar m_{\text{warp}}$: el promedio, sobre todos los \en{warps}, del máximo de \code{count} dentro del \en{warp}. Es el número de iteraciones que realmente ejecuta cada \en{thread}.
+  \item La \textbf{eficiencia de \en{warp}} $\sum_p \code{count}_p \big/ \sum_w 32\max_{p\in w}\code{count}_p$: la fracción de iteraciones útiles. Vale 1 si no hay divergencia.
+  \item Las \textbf{iteraciones perdidas por pixel}, $\bar m_{\text{warp}}-\overline{\code{count}}$.
+\end{itemize}
+
+\paragraph{Expectativa: la frontera central.} El origen es el punto crítico de $f$, porque $f'(0)=0$, y es un polo del mapa de Newton~\eqref{eq:newton}: cerca de $0$, $N(z)\approx 1/(3z^2)$. Esto tiene tres consecuencias:
+\begin{enumerate}
+  \item Pixeles muy cercanos entre sí se envían a puntos muy lejanos y distintos. Como el argumento de $z_1$ es $-2\arg z_0$, una vuelta alrededor de $0$ recorre dos veces todo el plano. Por eso las tres fronteras entre cuencas que se ven a gran escala aparecen seis veces alrededor del origen: son los seis brazos de la Figura~\ref{fig:fractales}.
+  \item En el origen se tocan las tres cuencas, y la región está llena de frontera fractal a todas las escalas. Ahí pixeles vecinos pueden necesitar números de iteraciones muy distintos.
+  \item Lejos del origen, $N(z)\approx\tfrac23 z$. Un pixel enviado a $|z_1|\approx1/(3|z_0|^2)$ necesita unas $\log_{3/2}|z_1|$ iteraciones para volver, así que todos los pixeles de la región necesitan más iteraciones: ninguno converge en menos de 7, contra 3 en la región clásica (Figura~\ref{fig:histograma}).
+\end{enumerate}
+La frontera lateral es parecida a menor escala: contiene una de las tres preimágenes de $0$, los puntos con $z^3=-1/2$ que $N$ envía al origen: $z=2^{-1/3}e^{i\pi/3}\approx0{,}397+0{,}687i$. Ahí está el punto donde se cruzan seis brazos. La región clásica, en cambio, tiene grandes zonas lisas alrededor de cada raíz que convergen en pocas iteraciones.
+
+\begin{table}[htbp]
+\centering
+\caption{Iteraciones por pixel y divergencia de \en{warp} del RawKernel, calculadas con los \code{count} de la GPU. La última columna es el tiempo medido dividido por $W^2\,\bar m_{\text{warp}}$.}
+\label{tab:divergencia}
+\footnotesize
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+ & & \multicolumn{2}{c}{Iteraciones por pixel} & & & & \\
+\cmidrule(lr){3-4}
+Región & $W$ & media & desv.\ est. & \thead{Máx.\ por \en{warp}\\$\bar m_{\text{warp}}$} & \thead{Iteraciones\\perdidas por pixel} & \thead{Eficiencia\\de \en{warp}} & \thead{Costo\\{}[ps/(pixel$\cdot$it.)]} \\
+\midrule
+\multirow{4}{*}{Clásica} & 1024 & 7,84 & 3,11 & 9,60 & 1,75 & 0,817 & 28,7 \\
+ & 2048 & 7,84 & 3,12 & 9,05 & 1,21 & 0,867 & 27,6 \\
+ & 4096 & 7,84 & 3,11 & 8,65 & 0,80 & 0,907 & 27,4 \\
+ & 8192 & 7,84 & 3,11 & 8,39 & 0,55 & 0,935 & 38,6 \\
+\midrule
+\multirow{4}{*}{F.\ central} & 1024 & 12,22 & 3,71 & 14,24 & 2,02 & 0,858 & 23,9 \\
+ & 2048 & 12,22 & 3,71 & 13,61 & 1,40 & 0,897 & 22,7 \\
+ & 4096 & 12,22 & 3,71 & 13,16 & 0,94 & 0,928 & 23,3 \\
+ & 8192 & 12,22 & 3,71 & 12,87 & 0,65 & 0,950 & 32,8 \\
+\midrule
+\multirow{4}{*}{F.\ lateral} & 1024 & 9,68 & 3,72 & 11,47 & 1,79 & 0,844 & 25,8 \\
+ & 2048 & 9,69 & 3,72 & 10,88 & 1,19 & 0,890 & 24,9 \\
+ & 4096 & 9,69 & 3,72 & 10,50 & 0,81 & 0,923 & 24,3 \\
+ & 8192 & 9,69 & 3,72 & 10,23 & 0,55 & 0,946 & 35,4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{histograma_iteraciones}
+  \caption{Distribución de iteraciones por pixel con $W=1024$ (eje vertical logarítmico). En la frontera central ningún pixel converge en menos de 7 iteraciones, y la distribución completa está desplazada hacia la derecha.}
+  \label{fig:histograma}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{divergencia_W1024}
+  \caption{Arriba: iteraciones por pixel con $W=1024$ (escala truncada en 30). Abajo: iteraciones perdidas en cada \en{warp} (máximo menos media de sus 32 pixeles). Cada celda es un \en{warp}: 32 pixeles de una fila. En las tres regiones, la divergencia se concentra en los \en{warps} que cruzan la frontera fractal.}
+  \label{fig:divergencia}
+\end{figure}
+
+\needspace{6\baselineskip}
+\paragraph{Lo que muestran los datos} (Tabla~\ref{tab:divergencia} y Figuras~\ref{fig:histograma} y~\ref{fig:divergencia}).
+\begin{itemize}
+\item \textbf{En términos absolutos se cumple la expectativa.} La frontera central es la que más iteraciones pierde por pixel en todos los tamaños (2,02 con $W=1024$, contra 1,75--1,79 en las otras regiones). También tiene el mayor $\bar m_{\text{warp}}$, la mayor iteración media y una de las mayores dispersiones.
+\item \textbf{En términos relativos, las tres regiones son parecidas.} La eficiencia de \en{warp} está entre 0,82 y 0,86 con $W=1024$. La región clásica es incluso la menos eficiente, porque cada \en{warp} cubre un tramo del plano casi 7 veces más largo, y es más probable que cruce la frontera. El tercer efecto descrito arriba aumenta las iteraciones de todos los pixeles cerca del origen, pero lo hace de forma suave: los 32 pixeles de un \en{warp} tienen casi el mismo $|z_0|$. Por eso eleva la media sin aumentar en la misma proporción la divergencia. La Figura~\ref{fig:divergencia} muestra que, en las tres regiones, solo divergen los \en{warps} que tocan la frontera.
+\item \textbf{La divergencia disminuye al aumentar $W$}: la eficiencia sube de 0,82--0,86 a 0,93--0,95. Con una \en{grid} más fina, los 32 pixeles de un \en{warp} están más cerca y tienen números de iteraciones más parecidos, y la fracción de \en{warps} que tocan la frontera es menor.
+\end{itemize}
+
+\needspace{5\baselineskip}
+\paragraph{¿Son consistentes los tiempos?} Sí, con un matiz. Para todo $W$, el RawKernel es más lento en la frontera central, seguido de la lateral y la clásica (con $W=8192$: 28,3, 24,3 y 21,8\,ms). Es el mismo orden que $\bar m_{\text{warp}}$ (12,9, 10,2 y 8,4). La Figura~\ref{fig:tiempo-iter} (izquierda) muestra que, para cada $W$, el tiempo por pixel crece linealmente con las iteraciones. Un modelo $t/W^2 = c_0 + c_1\,\bar m_{\text{warp}}$, ajustado para cada $W$ con las tres regiones, reproduce los tiempos con un error menor que 0,007\,ns (menos de 2,5\,\%). Los coeficientes son:
+\begin{itemize}
+  \item $c_1\approx0{,}013$--$0{,}022$\,ns por iteración de \en{warp};
+  \item $c_0\approx0{,}10$--$0{,}14$\,ns por pixel, un costo fijo que no depende de las iteraciones.
+\end{itemize}
+El costo fijo es del orden de lo que toma mover los $\sim$40\,B por pixel de \code{newton\_rawkernel}: leer $z_0$ dos veces para separar \code{x} e \code{y}, escribirlos, y que el \en{kernel} los lea y escriba \code{root\_idx} y \code{count}. A 320\,GB/s, eso son 0,125\,ns por pixel. Este costo fijo explica por qué la razón de tiempos entre la frontera central y la clásica (1,24--1,30) es menor que la razón de iteraciones (1,48--1,53).
+
+Con este modelo, la divergencia en sí ($c_1$ por las iteraciones perdidas) explica solo un 8--9\,\% del tiempo del RawKernel con $W=1024$ y un 3--4\,\% con $W=8192$, con valores casi iguales en las tres regiones. En conclusión, los tiempos confirman que la frontera central es la más costosa. Pero la diferencia entre regiones se debe sobre todo a cuántas iteraciones necesitan sus pixeles, no a la divergencia de \en{warp}, que es parecida en términos relativos y pesa poco en el tiempo total.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{tiempo_vs_iteraciones}
+  \caption{Tiempo por pixel en función de las iteraciones medias de cada región; las líneas unen las tres regiones de un mismo $W$. En el RawKernel el tiempo crece linealmente con las iteraciones. En JAX no sigue a las iteraciones medias: la frontera central necesita un 56\,\% más de iteraciones que la clásica, pero JAX tarda solo un 7--8\,\% más.}
+  \label{fig:tiempo-iter}
+\end{figure}
+
+\subsection{\texorpdfstring{JAX: \texttt{vmap} sobre un \texttt{while\_loop}}{JAX: vmap sobre un while\_loop}}
+\label{sec:jax}
+
+\paragraph{Qué dice la documentación.} La documentación de \code{jax.lax.while\_loop}~\cite{jax-while} define su semántica con un \code{while} de Python sobre un único valor (\code{while cond\_fun(val): val = body\_fun(val)}). Agrega que se baja a una sola operación \code{WhileOp} y que el estado debe tener forma y tipo fijos. \code{jax.vmap}~\cite{jax-vmap} ``crea una función que mapea \code{fun} sobre ejes de los argumentos'': la función resultante opera sobre arreglos con un eje adicional. Ninguna de las dos menciona qué pasa con el control de flujo. Pero un \code{while\_loop} tiene un único flujo de control: al vectorizarlo, el predicado de \code{cond} pasa a ser un arreglo con un booleano por pixel, y el \en{loop} no puede terminar para unos pixeles y seguir para otros. La documentación de \code{jax.lax.cond}~\cite{jax-cond} sí explica el caso análogo: ``when transformed with \code{vmap()} to operate over a batch of predicates, \code{cond} is converted to \code{select()}'', de modo que se calculan ambas ramas. Para \code{while\_loop}, el código fuente de JAX 0.11.1 (la versión de Colab)~\cite{jax-loops} hace lo mismo:
+\begin{itemize}
+  \item La regla de \en{batching} indica: ``If the predicate is batched, we have to batch *all* of the carry''.
+  \item Al compilar, la condición se reduce con un \code{or} sobre todos los elementos.
+  \item El cuerpo actualiza el estado con un \code{select}, que conserva el valor anterior en los elementos cuyo predicado ya es falso.
+\end{itemize}
+El StableHLO de nuestra función lo confirma (Código~\ref{lst:hlo}).
+
+\begin{lstlisting}[language={},caption={Extracto del StableHLO de \code{jit(vmap(vmap(pixel)))} con una \en{grid} de $64\times64$ (\code{scripts/experimento\_vmap.py}).},label=lst:hlo,numbers=none]
+%4:3 = stablehlo.while(%iterArg = %arg0, %iterArg_4 = %2, %iterArg_5 = %3)
+        : tensor<64x64xcomplex<f32>>, tensor<64x64xi32>, tensor<64x64xi1>
+cond {
+  ...
+  %20 = stablehlo.reduce(%19 init: %c_7) applies stablehlo.or across dimensions = [0, 1]
+        : (tensor<64x64xi1>, tensor<i1>) -> tensor<i1>     // ¿algún pixel sigue activo?
+  stablehlo.return %20 : tensor<i1>
+} do {
+  ...                                         // paso de Newton para todos los pixeles
+  %36 = stablehlo.select %35, %24, %iterArg   : tensor<64x64xi1>, tensor<64x64xcomplex<f32>>
+  %38 = stablehlo.select %37, %31, %iterArg_4 : tensor<64x64xi1>, tensor<64x64xi32>
+  %40 = stablehlo.select %39, %29, %iterArg_5 : tensor<64x64xi1>, tensor<64x64xi1>
+  stablehlo.return %36, %38, %40
+}
+\end{lstlisting}
+
+\paragraph{Respuesta.} El \en{loop} vectorizado sigue mientras \emph{algún} pixel de la \en{grid} esté activo, y en cada vuelta calcula el cuerpo para \emph{todos} los pixeles. Por lo tanto, un pixel que converge en pocas iteraciones ejecuta igualmente
+\[
+  \max_{p\,\in\,\text{grid}} \code{count}_p
+\]
+iteraciones: el máximo sobre \textbf{toda la \en{grid}}, porque los dos \code{vmap} anidados reducen sobre ambas dimensiones, y no solo sobre su \en{warp}. Después de converger, el \code{select} descarta los resultados nuevos. Así, su $z$ y su \code{count} quedan congelados y el resultado sigue siendo correcto, pero el trabajo se hace igual.
+
+\paragraph{Experimento de control.} Para comprobarlo, tomamos una \en{grid} de $1024\times1024$ alrededor de la raíz $1$, donde todos los pixeles convergen en a lo sumo 4 iteraciones. Luego reemplazamos \emph{un solo} pixel por el más lento de la región clásica (51 iteraciones). Ejecutamos \code{newton\_jax} con JAX 0.11.1 en CPU; el \en{lowering} es el mismo para cualquier \en{backend}. El tiempo pasó de 13,6 a 152\,ms, 11 veces más, frente a una razón de 12,8 entre los máximos. Los \code{count} de los otros 1\,048\,575 pixeles son idénticos en ambos casos. En otras palabras, un pixel de un millón determina el tiempo de toda la \en{grid}.
+
+\begin{table}[htbp]
+\centering
+\caption{Iteraciones que ejecuta JAX y su relación con el tiempo en GPU. El máximo global se recalculó con la misma función JAX en la CPU del M5. La eficiencia es la media de iteraciones dividida por el máximo global. ``Por vuelta'' es el tiempo dividido por el máximo global.}
+\label{tab:jax}
+\footnotesize
+\begin{tabular}{@{}llcccrrrr@{}}
+\toprule
+ & & & & & \multicolumn{3}{c}{Tiempo de JAX en la T4} & \\
+\cmidrule(lr){6-8}
+Región & $W$ & \thead{Máximo\\global} & \thead{Pixeles\\en el máx.} & \thead{Eficiencia\\(media/máx.)} & \thead{Por pixel\\{}[ns]} & \thead{Por vuelta\\{}[ms]} & \thead{Por pixel y\\vuelta [ns]} & \thead{JAX /\\RawKernel} \\
+\midrule
+\multirow{4}{*}{Clásica} & 1024 & 54 & 2 & 0,145 & 8,37 & 0,163 & 0,155 & 30,4 \\
+ & 2048 & 55 & 2 & 0,143 & 8,06 & 0,614 & 0,146 & 32,2 \\
+ & 4096 & 59 & 2 & 0,133 & 7,95 & 2,26 & 0,135 & 33,6 \\
+ & 8192 & 69 & 2 & 0,114 & 8,74 & 8,50 & 0,127 & 27,0 \\
+\midrule
+\multirow{4}{*}{F.\ central} & 1024 & 57 & 4 & 0,214 & 8,99 & 0,165 & 0,158 & 26,5 \\
+ & 2048 & 60 & 2 & 0,204 & 8,65 & 0,605 & 0,144 & 28,0 \\
+ & 4096 & 71 & 2 & 0,172 & 8,54 & 2,02 & 0,120 & 27,9 \\
+ & 8192 & 82 & 2 & 0,149 & 9,47 & 7,75 & 0,116 & 22,5 \\
+\midrule
+\multirow{4}{*}{F.\ lateral} & 1024 & 54 & 1 & 0,179 & 8,72 & 0,169 & 0,161 & 29,4 \\
+ & 2048 & 62 & 3 & 0,156 & 9,62 & 0,651 & 0,155 & 35,5 \\
+ & 4096 & 66 & 1 & 0,147 & 9,84 & 2,50 & 0,149 & 38,5 \\
+ & 8192 & 66 & 1 & 0,147 & 10,00 & 10,2 & 0,151 & 27,6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\needspace{5\baselineskip}
+\paragraph{Relación con los tiempos medidos} (Tabla~\ref{tab:jax} y Figura~\ref{fig:tiempo-iter}, derecha).
+\begin{itemize}
+\item \textbf{Trabajo desperdiciado.} El máximo global es de 54 a 82 iteraciones, mientras que la media es de 8 a 12. Solo un 11--21\,\% del trabajo de JAX es útil, y el máximo lo alcanzan apenas 1 a 4 pixeles de toda la \en{grid}. Con $W$ más grande aparecen pixeles más ``difíciles'' cerca de la frontera, y el máximo crece.
+\item \textbf{El tiempo no sigue a la media.} El tiempo por pixel de JAX es casi constante (8--10\,ns) en todas las regiones y tamaños. La frontera central necesita un 56\,\% más de iteraciones medias que la clásica, pero JAX tarda solo un 7--8\,\% más. El RawKernel, en cambio, tarda un 24--30\,\% más. Con $W=1024$ el tiempo por vuelta es prácticamente igual en las tres regiones (0,163, 0,165 y 0,169\,ms), como se espera si el tiempo es proporcional al máximo global (54, 57 y 54).
+\item \textbf{Una cautela.} Con $W$ mayor, la relación entre el tiempo y el máximo recalculado es más débil. Por ejemplo, la frontera central con $W=8192$ tiene el mayor máximo (82), pero no el mayor tiempo. El máximo depende de 1 a 4 pixeles al borde de la precisión simple y cambia entre implementaciones y plataformas. En la región clásica con $W=1024$ vale 51 en el RawKernel y en JAX 0.11.1 sobre x86, 53 en NumPy y 54 en JAX 0.12.1 sobre el M5. En la frontera central con $W=8192$ vale 73 en NumPy y 82 en JAX sobre el M5. Por eso no conocemos el valor exacto en la GPU.
+\item \textbf{JAX contra RawKernel.} JAX es 22--39\x{} más lento por dos factores que se multiplican. En la región clásica con $W=1024$:
+  \begin{itemize}
+    \item ejecuta más iteraciones: el máximo global contra el máximo por \en{warp}, $54/9{,}6\approx5{,}6$\x;
+    \item cada iteración por pixel cuesta más: $0{,}155/0{,}029\approx5{,}4$\x.
+  \end{itemize}
+  El producto, 30\x, es la razón medida. El costo por iteración se explica porque, en el \code{while} de XLA, el estado ($z$, $k$ y \code{activo}: 13\,B por pixel) vive en memoria global. Cada vuelta lo lee y lo escribe completo, y además evalúa la condición con una reducción sobre toda la \en{grid}. Son unos 31\,B por pixel y vuelta, que a 0,12--0,16\,ns equivalen a 190--270\,GB/s, del orden del ancho de banda nominal de la T4. Es decir, el \en{loop} de JAX está limitado por memoria, mientras que el RawKernel mantiene el estado en registros. Esta explicación es una estimación; no la medimos con un \en{profiler}.
+\end{itemize}
+
+% =====================================================================
+\section{Conclusiones}
+% =====================================================================
+
+\begin{itemize}
+\item Las tres versiones reproducen la referencia salvo en $2$--$8\cdot10^{-5}$ de los pixeles, todos atribuibles al redondeo en \code{float32} sobre la frontera fractal.
+\item El RawKernel es 220--310\x{} más rápido que CuPy vectorizado, 22--39\x{} más rápido que JAX en GPU y 360--500\x{} más rápido que NumPy en el M5. La razón es que mantiene el estado en registros y cada \en{thread} hace solo las iteraciones de su pixel.
+\item Llevar a la GPU la lógica de máscaras de NumPy (CuPy vectorizado) casi no sirve (1,2--2,0\x{} sobre NumPy en CPU), por los lanzamientos de \en{kernels}, los \en{scans} de la indexación booleana y las sincronizaciones en cada iteración.
+\item Todas las versiones escalan aproximadamente como $W^2$, porque las iteraciones medias por pixel no dependen de $W$.
+\item En el RawKernel, la frontera central es la más lenta para todo $W$, como esperábamos. Pero la diferencia viene sobre todo de que sus pixeles necesitan más iteraciones. La divergencia de \en{warp} es parecida en las tres regiones, disminuye al aumentar $W$ y explica solo un 3--9\,\% del tiempo.
+\item En JAX, \code{vmap} sobre \code{while\_loop} hace que todos los pixeles iteren hasta el máximo global de la \en{grid} (54--82 iteraciones, contra una media de 8--12). Por eso su tiempo por pixel es casi constante entre regiones y es 22--39\x{} mayor que el del RawKernel.
+\end{itemize}
+
+% =====================================================================
+\section*{Declaración de uso de IA}
+% =====================================================================
+% TODO: ajustar este texto a cómo usó realmente el equipo la herramienta.
+
+En esta tarea utilizamos Claude (Anthropic), a través de Claude Code, como asistente para:
+\begin{itemize}
+  \item implementar las versiones CuPy vectorizada, CuPy RawKernel y JAX del \en{notebook};
+  \item escribir el código de medición de tiempos, las tablas y las figuras;
+  \item escribir los \en{scripts} de medición en CPU (\code{benchmark\_cpu.py}), de análisis (\code{analisis.py}, \code{figuras\_informe.py}) y del experimento de control (\code{experimento\_vmap.py});
+  \item preparar el análisis de los resultados y redactar este informe en \LaTeX.
+\end{itemize}
+El equipo revisó el código, ejecutó el \en{notebook} en Google Colab y las mediciones en el computador propio, y revisó el informe, verificando sus afirmaciones contra los datos medidos.
+
+% =====================================================================
+\begin{thebibliography}{9}
+\small\raggedright
+\bibitem{t4} NVIDIA. \emph{NVIDIA T4 Tensor Core GPU}. \url{https://www.nvidia.com/en-us/data-center/tesla-t4/}
+\bibitem{m5} Apple. \emph{Apple unleashes M5, the next big leap in AI performance for Apple silicon} (15 de octubre de 2025). \url{https://www.apple.com/newsroom/2025/10/apple-unleashes-m5-the-next-big-leap-in-ai-performance-for-apple-silicon/}
+\bibitem{jax-while} JAX. \emph{jax.lax.while\_loop}. \url{https://docs.jax.dev/en/latest/_autosummary/jax.lax.while_loop.html}
+\bibitem{jax-vmap} JAX. \emph{jax.vmap}. \url{https://docs.jax.dev/en/latest/_autosummary/jax.vmap.html}
+\bibitem{jax-cond} JAX. \emph{jax.lax.cond}. \url{https://docs.jax.dev/en/latest/_autosummary/jax.lax.cond.html}
+\bibitem{jax-loops} JAX 0.11.1, código fuente: \code{jax/\_src/lax/control\_flow/loops.py}, funciones \code{\_while\_loop\_batching\_rule} y \code{\_while\_lowering}. \url{https://github.com/jax-ml/jax/blob/jax-v0.11.1/jax/_src/lax/control_flow/loops.py}
+\bibitem{cupy} CuPy. \emph{cupy.RawKernel}. \url{https://docs.cupy.dev/en/stable/reference/generated/cupy.RawKernel.html}
+\end{thebibliography}
+
+\end{document}
